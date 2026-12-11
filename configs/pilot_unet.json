@@ -1,0 +1,1 @@
+{"image_size":192,"model":{"architecture":"unet"},"training":{"epochs":12,"batch_size":4,"accumulation_steps":2,"warmup_epochs":1},"profiling":{"after_training":false}}

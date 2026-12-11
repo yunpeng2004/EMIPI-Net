@@ -1,0 +1,9 @@
+{
+  "model": {
+    "architecture": "unet",
+    "width": 16,
+    "gcra": true,
+    "dynamic": true,
+    "detach_skip_geometry": false
+  }
+}
