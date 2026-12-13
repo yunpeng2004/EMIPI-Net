@@ -14,8 +14,7 @@ PROJECT = Path(__file__).resolve().parent
 def dependencies():
     missing = [module for module in ("torch", "numpy", "PIL", "scipy", "tqdm") if importlib.util.find_spec(module) is None]
     if missing:
-        raise RuntimeError(f"Missing dependencies: {', '.join(missing)}. "
-                           "First run: python setup_env.py (use --cpu for CPU-only). Then: python main.py")
+        raise RuntimeError(f"Missing dependencies: {', '.join(missing)}. Run python -m pip install -r requirements.txt.")
 
 
 def merge(base, changes, prefix=""):
@@ -43,7 +42,7 @@ def new_run(label, output=None):
 
 
 def parser():
-    p = argparse.ArgumentParser(description="EMIPI-Net v2 recovery: five-level U-Net; legacy remains an explicit control.")
+    p = argparse.ArgumentParser(description="Train or evaluate EMIPI-Net.")
     p.add_argument("--mode", choices=["train", "check", "profile", "evaluate", "predict", "smoke"], default="train")
     p.add_argument("--config", help="JSON overrides; default is config.json beside main.py")
     p.add_argument("--data-root", help="Directory containing images/ and masks/")
@@ -55,12 +54,12 @@ def parser():
     p.add_argument("--image-size", type=int)
     p.add_argument("--workers", type=int)
     p.add_argument("--seed", type=int)
-    p.add_argument("--output", help="New, not already existing, output directory")
-    p.add_argument("--resume", help="Own last.pt checkpoint; resumes saved config/split")
-    p.add_argument("--init-checkpoint", help="Initialize a NEW run from compatible V2 weights, preserving its data split")
-    p.add_argument("--checkpoint", help="Own best.pt checkpoint for evaluation/prediction")
-    p.add_argument("--input", help="Images directory for --mode predict (no masks needed)")
-    p.add_argument("--max-epochs-this-run", type=int, help="Stop after N epochs without changing total schedule; useful for resume testing")
+    p.add_argument("--output", help="Path for a new run directory")
+    p.add_argument("--resume", help="Resume training from last.pt")
+    p.add_argument("--init-checkpoint", help="Start a run with V2 weights and their saved data split")
+    p.add_argument("--checkpoint", help="Checkpoint for evaluation, prediction or profiling")
+    p.add_argument("--input", help="Image directory for prediction")
+    p.add_argument("--max-epochs-this-run", type=int, help="Limit this run to N epochs of the saved schedule")
     return p
 
 
@@ -77,7 +76,7 @@ def validate(config):
     if config["profiling"]["repeats"] < 1 or config["profiling"]["warmup"] < 0:
         raise ValueError("Invalid profiling repeats/warmup")
     if not 0 <= training.get("ema_decay", 0.) < 1:
-        raise ValueError("ema_decay must be zero (disabled) or between zero and one")
+        raise ValueError("ema_decay must be in [0, 1)")
     if not 0 <= training.get("boundary_weight", 0.) < float("inf"):
         raise ValueError("boundary_weight must be finite and nonnegative")
     kernel_size = training.get("boundary_kernel", 15)
@@ -98,14 +97,14 @@ def predict_images(model, input_path, image_size, device, precision, run_dir):
     input_root = Path(input_path).resolve()
     files = image_files(input_root)
     if not files:
-        raise ValueError("No prediction images found")
+        raise ValueError(f"No supported images in {input_root}")
     seen = set()
     with torch.inference_mode():
         for path in files:
             identifier = path.relative_to(input_root).with_suffix("").as_posix()
             key = identifier.casefold()
             if key in seen:
-                raise ValueError("Duplicate prediction stems would overwrite outputs")
+                raise ValueError(f"Duplicate prediction ID: {identifier}")
             seen.add(key)
             with Image.open(path) as source:
                 rgb = source.convert("RGB")
@@ -116,11 +115,10 @@ def predict_images(model, input_path, image_size, device, precision, run_dir):
             with autocast(device, precision):
                 logits = model(((image - MEAN) / STD)[None].to(device))
 
-            # Save the prediction at the original image size.
             probability = F.interpolate(logits.float().sigmoid(), (height, width),
                                         mode="bilinear", align_corners=False)[0, 0].cpu().numpy()
             if not np.isfinite(probability).all():
-                raise FloatingPointError("Non-finite prediction")
+                raise FloatingPointError(f"Non-finite prediction for {identifier}")
             save_prediction(probability, path, run_dir, identifier, overlay=True)
     print(f"Saved {len(files)} native-resolution predictions")
 
@@ -141,7 +139,7 @@ def evaluate_external(model, data_root, checkpoint, config, device, precision, r
         if load_mask(root / record["mask"]).shape != rgb.shape[:2]:
             raise ValueError(f"External image/mask native size mismatch: {record['id']}")
         if image_hash in training_hashes:
-            raise ValueError(f"External evaluation contains an image used for training: {record['id']}")
+            raise ValueError(f"Evaluation image was used for training: {record['id']}")
 
     dataset = PolypDataset(root, records, config["image_size"])
     training = config["training"]
@@ -153,11 +151,11 @@ def evaluate_external(model, data_root, checkpoint, config, device, precision, r
 def run(args):
     dependencies()
     if args.resume and args.checkpoint:
-        raise ValueError("Choose --resume OR --checkpoint, not both")
+        raise ValueError("Use either --resume or --checkpoint")
     if args.init_checkpoint and (args.resume or args.checkpoint or args.mode != "train"):
-        raise ValueError("--init-checkpoint starts a NEW train run, not resume/evaluate/predict")
+        raise ValueError("--init-checkpoint requires a new training run")
     if args.checkpoint and args.mode not in {"evaluate", "predict", "profile"}:
-        raise ValueError("--checkpoint is for evaluate/predict/profile; train resumes with --resume last.pt")
+        raise ValueError("Use --checkpoint for evaluate, predict or profile. Resume training with --resume last.pt.")
     from emipi.data import PolypDataset, find_root, prepare_data, save_manifest
     from emipi.engine import evaluate, make_loader, train
     from emipi.model import build_model
@@ -175,7 +173,7 @@ def run(args):
     initialization = None
     if checkpoint:
         if args.config or args.epochs or args.batch_size or args.image_size or args.seed is not None:
-            raise ValueError("Checkpoint mode uses its SAVED model/data/training configuration; do not override it")
+            raise ValueError("Checkpoint configuration is loaded from the saved run")
         config = checkpoint["config"]
     for name in ("epochs", "batch_size", "workers", "precision"):
         value = getattr(args, name)
@@ -189,7 +187,7 @@ def run(args):
         raise ValueError("--max-epochs-this-run must be positive")
     if args.mode == "smoke":
         if checkpoint or args.data_root or args.manifest:
-            raise ValueError("Smoke uses its own synthetic data, not your supplied dataset/checkpoint")
+            raise ValueError("Smoke mode generates synthetic data and starts with fresh weights")
         config = merge(config, {"image_size": args.image_size or 64,
                                "model": {"width": 16, "port_channels": 16, "blocks": 2, "levels": 3},
                                "training": {"epochs": args.epochs or 2, "batch_size": 2, "eval_batch_size": 2,
@@ -200,21 +198,20 @@ def run(args):
     device = choose_device(args.device)
     precision = precision_mode(device, config["training"]["precision"])
     if args.resume and precision != checkpoint["precision"]:
-        raise ValueError(f"Resume precision must remain {checkpoint['precision']}; current choice is {precision}")
+        raise ValueError(f"Checkpoint precision is {checkpoint['precision']}; got {precision}")
     if device.type == "cpu" and args.mode == "train":
-        print("WARNING: CPU training selected; full 352px training will be slow. CUDA is recommended.")
+        print("Training on CPU. Use --device cuda to train on a compatible GPU.")
     print("EMIPI-Net V2 refinement |", config["model"].get("architecture", "legacy"),
           "|", "V2 weight initialization" if initial else "no external pretrained weights",
           "|", device, precision)
     code_hash = source_hash(PROJECT)
     if args.resume:
-        # Resume restores optimizer state and requires the original source and split.
         if checkpoint["source_sha256"] != code_hash:
-            raise ValueError("Source changed since this run. Start a new run; resume was not modified.")
+            raise ValueError("Resume with the source version used to save this checkpoint")
         if args.mode != "train" or args.output or args.manifest:
-            raise ValueError("Resume is train-only, uses original run directory and saved split manifest")
+            raise ValueError("Resume in train mode using the saved run directory and split")
         if Path(args.resume).name != "last.pt":
-            raise ValueError("Resume last.pt, not best.pt, to preserve a coherent trajectory")
+            raise ValueError("--resume requires last.pt")
         run_dir = Path(args.resume).resolve().parent
         manifest = run_dir/"split_manifest.csv"
     else:
@@ -223,7 +220,7 @@ def run(args):
         if initial and manifest is None:
             manifest = Path(args.init_checkpoint).resolve().parent/"split_manifest.csv"
             if not manifest.is_file():
-                raise ValueError("Initialization requires its original split_manifest.csv or an explicit matching --manifest")
+                raise ValueError("Supply the checkpoint's split_manifest.csv with --manifest")
     print("Outputs:", run_dir)
     if not args.resume:
         save_json(config, run_dir/"config_resolved.json")
@@ -246,14 +243,14 @@ def run(args):
         records, audit = prepare_data(root, config["seed"], **config["data"], manifest=manifest)
         if initial:
             if audit["data_fingerprint"] != initial["data_fingerprint"]:
-                raise ValueError("Initialization data/split fingerprint differs; preserve the original V2 split")
+                raise ValueError("Training data or split differs from the initialization checkpoint")
             initialization = {"checkpoint": str(Path(args.init_checkpoint).resolve()),
                               "checkpoint_sha256": hashlib.sha256(Path(args.init_checkpoint).read_bytes()).hexdigest(),
                               "source_epoch": initial["epoch"]+1, "source_sha256": initial["source_sha256"]}
             save_json(initialization, run_dir/"initialization.json")
         if args.resume:
             if audit["data_fingerprint"] != checkpoint["data_fingerprint"]:
-                raise ValueError("Dataset or saved split changed; resume aborted")
+                raise ValueError("Training data or split differs from the checkpoint")
             save_json({**environment(device, precision), "source_sha256": code_hash},
                       run_dir/("resume_environment_"+datetime.now().strftime("%Y%m%d_%H%M%S")+".json"))
         else:
@@ -262,7 +259,7 @@ def run(args):
             save_json({"data_root": str(root)}, run_dir/"data_location.json")
         print("Data audit:", json.dumps(audit, ensure_ascii=False))
         if not manifest:
-            print("IMPORTANT: auto-split is a QUICKSTART protocol, not the official polyp benchmark. Supply --manifest for paper comparisons.")
+            print("Using the automatic split. Pass --manifest for a benchmark split.")
         if args.mode == "check":
             return
     model = build_model(config["model"]).to(device)
@@ -285,9 +282,9 @@ def run(args):
         return
     if args.mode == "evaluate":
         if not checkpoint or not args.data_root:
-            raise ValueError("evaluate requires --checkpoint best.pt and --data-root EXTERNAL_dataset")
+            raise ValueError("evaluate requires --checkpoint and --data-root")
         if args.manifest:
-            raise ValueError("External evaluate uses ALL pairs in data-root; do not pass --manifest")
+            raise ValueError("External evaluation uses all pairs in --data-root")
         evaluate_external(model, args.data_root, checkpoint, config, device, precision, run_dir)
         return
     finished = train(model, root, records, audit, config, run_dir, device, precision, code_hash,
@@ -305,7 +302,7 @@ def run(args):
         save_json(report, run_dir/"profile.json")
     summary = {"status": "complete", "best_epoch": best["best_epoch"], "best_val_dice": best["best_dice"],
                "heldout_test": result, "protocol": audit["protocol"],
-               "warning": "Synthetic/quickstart scores are not evidence of benchmark superiority."}
+               "warning": "Synthetic data and automatic splits are for development."}
     save_json(summary, run_dir/"summary.json")
     print("Finished. Best model:", run_dir/"best.pt")
     print("Held-out test:", json.dumps(result["overall"], indent=2))
@@ -315,11 +312,4 @@ if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    try:
-        run(parser().parse_args())
-    except Exception as exc:
-        # Preserve full traceback in console.
-        import traceback
-        traceback.print_exc()
-        print(f"\nERROR: {exc}\nSee README_中文.md for setup, folder layout and resume commands.", file=sys.stderr)
-        sys.exit(1)
+    run(parser().parse_args())

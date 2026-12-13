@@ -1,9 +1,4 @@
-"""
-Coupled sampling geometry and geometry-conditioned off-diagonal interactions.
-
-Note: Geometry is an artificial computational lattice, not inferred tissue mechanics.
-
-"""
+"""Elastic sampling on a nine-point lattice and geometry-conditioned pair interactions."""
 import math
 import torch
 from torch import nn
@@ -100,7 +95,7 @@ class ManyBodyKernel(nn.Module):
                  max_offset=0.75, area=True, many_body=True, shared_geometry=True):
         super().__init__()
         if groups < 1 or channels % groups or geometry not in {"elastic", "fixed", "independent"}:
-            raise ValueError("channels must divide groups; invalid geometry mode")
+            raise ValueError("Use a valid geometry mode and a group count that divides channels")
         if rank < 1 or steps < 1 or max_offset <= 0:
             raise ValueError("rank, steps and max_offset must be positive")
         self.groups, self.rank, self.geometry_mode = groups, rank, geometry

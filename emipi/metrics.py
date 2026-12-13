@@ -18,7 +18,7 @@ def binary_metrics(probability, target, threshold=.5):
     if both_empty:
         hd95 = 0.0
     elif empty_mismatch:
-        # Explicit finite failure penalty; not silently omitted from the average.
+        # Use the image diagonal when exactly one mask is empty.
         hd95 = float(np.hypot(max(0, target.shape[0]-1), max(0, target.shape[1]-1)))
     else:
         structure = generate_binary_structure(2, 1)

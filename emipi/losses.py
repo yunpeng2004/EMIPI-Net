@@ -3,7 +3,7 @@ from torch.nn import functional as F
 
 
 def segmentation_loss(logits, target, boundary_weight=0., boundary_kernel=15):
-    """FP32 BCE + soft Dice, averaged per sample. No mask input in the model."""
+    """Compute binary cross-entropy and soft Dice loss in FP32."""
     with torch.autocast(device_type=logits.device.type, enabled=False):
         logits, target = logits.float(), target.float()
         if boundary_weight < 0 or not float(boundary_weight) < float("inf"):

@@ -1,4 +1,4 @@
-"""Strict image/mask pairing, audited frozen splits, deterministic paired augmentation."""
+"""Image and mask pairing, dataset splits and paired augmentation."""
 import csv
 import hashlib
 import json
@@ -29,8 +29,7 @@ def find_root(project, requested=None):
     candidates = [Path(project), Path(project)/"data"]
     found = [p for p in candidates if (p/"images").is_dir() and (p/"masks").is_dir() and image_files(p/"images")]
     if len(found) != 1:
-        raise ValueError("Place your images/ and masks/ beside main.py (or inside data/). "
-                         "If both locations contain data, specify --data-root explicitly.")
+        raise ValueError("Set --data-root or place one images/ and masks/ pair beside main.py or in data/.")
     return found[0].resolve()
 
 
@@ -40,7 +39,7 @@ def load_mask(path):
     if arr.ndim == 3:
         rgb = arr[..., :3]
         if not np.all(rgb == rgb[..., :1]):
-            raise ValueError(f"Colored/multiclass mask is not an unambiguous binary mask: {path}")
+            raise ValueError(f"Expected a grayscale binary mask: {path}")
         arr = rgb[..., 0]
     if arr.ndim != 2 or not np.isfinite(arr).all() or arr.min() < 0:
         raise ValueError(f"Invalid binary mask: {path}")
@@ -48,12 +47,12 @@ def load_mask(path):
     if maximum <= 1:
         return arr > .5
     if maximum <= 127:
-        raise ValueError(f"Ambiguous low-range mask: {path}; convert explicitly to 0/1 or 0/255")
+        raise ValueError(f"Mask foreground value is ambiguous in {path}. Use 0/1 or 0/255.")
     if maximum <= 255:
         return arr > 127
     if maximum <= 65535 and np.isin(arr, [0, 65535]).all():
         return arr > 32767
-    raise ValueError(f"Unsupported mask values (expected 0/1 or 0/255): {path}")
+    raise ValueError(f"Unsupported mask values in {path}. Use 0/1, 0/255 or 0/65535.")
 
 
 def pair_files(root):
@@ -62,17 +61,17 @@ def pair_files(root):
         for p in image_files(folder):
             key = p.relative_to(folder).with_suffix("").as_posix().casefold()
             if key in out:
-                raise ValueError(f"Ambiguous duplicate stem (different extensions/case): {key}")
+                raise ValueError(f"Duplicate file stem in {folder}: {key}")
             out[key] = p
         return out
     images, masks = index(root/"images"), index(root/"masks")
     if not images:
-        raise ValueError("No supported images found")
+        raise ValueError(f"No supported images in {root/'images'}")
     used, pairs = set(), []
     for key, img in images.items():
         choices = [k for k in (key, key+"_mask", key+"_segmentation") if k in masks]
         if len(choices) != 1 or choices[0] in used:
-            raise ValueError(f"Missing/ambiguous mask for {img}. Keep matching relative names.")
+            raise ValueError(f"Expected one matching mask for {img}")
         mk = choices[0]
         used.add(mk)
         pairs.append({"id": key, "image": img.relative_to(root).as_posix(),
@@ -99,7 +98,7 @@ def read_metadata(path, require_split):
             if require_split:
                 row["split"] = {"validation": "val", "valid": "val"}.get(row["split"].lower(), row["split"].lower())
                 if row["split"] not in {"train", "val", "test"}:
-                    raise ValueError(f"Missing/invalid split for {key}; never inferred from requested loader")
+                    raise ValueError(f"Invalid split for {key}: expected train, val or test")
             result[key] = row
     return result
 
@@ -110,8 +109,7 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
         reserved = {"etis", "etislaribpolypdb", "colondb", "cvccolondb", "cvc300", "endoscene"}
         folders = {"".join(ch for ch in part if ch.isalnum()) for r in records for part in r["id"].split("/")[:-1]}
         if folders & reserved:
-            raise ValueError("Conventional EXTERNAL test datasets detected in the auto-split pool. "
-                             "Keep them separate or provide --manifest; they must not silently enter training.")
+            raise ValueError(f"External datasets in the automatic split: {', '.join(sorted(folders & reserved))}. Pass --manifest.")
     metadata = read_metadata(manifest, True) if manifest else None
     if not metadata and (root/"groups.csv").exists():
         metadata = read_metadata(root/"groups.csv", False)
@@ -147,7 +145,7 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
             union(i, hashes[ih])
         hashes[ih], mask_hashes[ih] = i, r["mask_sha256"]
         if r["group"]:
-            # Group identifiers are GLOBAL: use dataset/patient if ids repeat across datasets.
+            # Use dataset/patient IDs when patient IDs repeat across datasets.
             if r["group"] in groups:
                 union(i, groups[r["group"]])
             groups[r["group"]] = i
@@ -157,7 +155,7 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
     if manifest:
         for members in components.values():
             if len({r["split"] for r in members}) > 1:
-                raise ValueError("Train/val/test leakage: identical images or same declared group cross splits")
+                raise ValueError("An image or group belongs to multiple splits")
         protocol = "explicit_manifest"
     else:
         if not (0 < val_fraction < 1 and 0 < test_fraction < 1 and val_fraction+test_fraction < 1):
@@ -176,7 +174,7 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
                 strata[sorted(strata)[0]].extend(small)
         for name, chunks in sorted(strata.items()):
             if len(chunks) < 3:
-                raise ValueError("Need at least three independent groups for train/val/test. Supply more data.")
+                raise ValueError("Train, val and test require at least three independent groups")
             rng = random.Random(f"{seed}:{name}")
             rng.shuffle(chunks)
             n = len(chunks)
@@ -193,7 +191,7 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
     audit = {"protocol": protocol, "counts": {s: sum(r["split"] == s for r in records) for s in ("train", "val", "test")},
              "empty_masks": empty, "decoded_duplicate_images": len(records)-len(hashes),
              "independent_components": len(components), "data_fingerprint": fingerprint,
-             "warning": "Exact duplicate protection does not identify near-duplicates or unknown patient/video groups."}
+             "warning": "Grouping uses declared IDs and exact image matches."}
     return records, audit
 
 
@@ -224,13 +222,12 @@ class PolypDataset(Dataset):
                 image, mask = ImageOps.mirror(image), ImageOps.mirror(mask)
             if rng.random() < .5:
                 image, mask = ImageOps.flip(image), ImageOps.flip(mask)
-            # Endoscopic camera orientation is not fixed; paired right-angle rotations.
             rotations = [None, Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270]
             operation = rotations[rng.randrange(4)]
             if operation is not None:
                 image, mask = image.transpose(operation), mask.transpose(operation)
             if self.spatial_augment and rng.random() < .5:
-                # Paired crop/resize changes lesion scale. Never used at validation/test.
+                # Paired crops vary lesion scale during training.
                 w, h = image.size
                 scale = rng.uniform(.8, 1.)
                 cw, ch = max(1, round(w*scale)), max(1, round(h*scale))

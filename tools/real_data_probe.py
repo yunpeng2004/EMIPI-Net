@@ -1,4 +1,4 @@
-"""Real-image IN-SAMPLE optimization diagnostic, not held-out polyp accuracy."""
+"""Check optimization on a batch of labeled training images."""
 import argparse
 import json
 import sys
@@ -46,7 +46,7 @@ def main():
                 "parameters": sum(p.numel() for p in model.parameters()), "ids": list(IDS),
                 "size": args.size, "steps": args.steps, "source_sha256": source_hash(PROJECT),
                 "scope": "Eight real ClinicDB training images, no augmentation, no held-out data.",
-                "warning": "IN-SAMPLE debugging only. Not generalization, SOTA, an ablation conclusion or clinical evidence."}
+                "warning": "Metrics are from the images used for optimization."}
     save_json(metadata, args.output/"protocol.json")
     initial = evaluate(model, loader, device, precision, progress=False)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.)
@@ -83,7 +83,7 @@ def main():
     save_json(result, args.output/"result.json")
     print(json.dumps(result, ensure_ascii=False), flush=True)
     if not result["loss_decreased"]:
-        raise SystemExit("Real-image optimization failed to reduce the in-sample loss")
+        raise SystemExit("Training loss did not decrease on the probe batch")
 
 
 if __name__ == "__main__":

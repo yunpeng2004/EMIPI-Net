@@ -26,7 +26,6 @@ def save_checkpoint(value, path):
 
 
 def load_checkpoint(path):
-    # Our format contains tensors and primitive containers only; no arbitrary pickle objects.
     return torch.load(path, map_location="cpu", weights_only=True)
 
 
@@ -34,10 +33,10 @@ def choose_device(requested="auto"):
     if requested == "auto":
         requested = "cuda" if torch.cuda.is_available() else "cpu"
     if requested.startswith("cuda") and not torch.cuda.is_available():
-        raise RuntimeError("CUDA unavailable. Install a CUDA-enabled PyTorch build, or use --device cpu.")
+        raise RuntimeError("CUDA is unavailable. Check your PyTorch installation or use --device cpu.")
     device = torch.device(requested)
     if device.type not in {"cpu", "cuda"}:
-        raise ValueError("v1 supports CPU and NVIDIA CUDA; other backends are not validated")
+        raise ValueError(f"Expected a CPU or CUDA device; got {device.type}")
     return device
 
 
@@ -46,7 +45,7 @@ def precision_mode(device, requested):
         raise ValueError("precision must be auto/fp32/fp16/bf16")
     if device.type == "cpu":
         if requested in {"fp16", "bf16"}:
-            raise ValueError("Use fp32/auto on CPU in v1")
+            raise ValueError("CPU precision must be auto or fp32")
         return "fp32"
     with torch.cuda.device(device):
         bf16_supported = torch.cuda.is_bf16_supported()
@@ -70,7 +69,6 @@ def seed_everything(seed, threads=4):
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.benchmark = False
-    # grid_sample CUDA backward is nondeterministic. Do not promise bitwise CUDA replay.
     torch.backends.cudnn.deterministic = True
 
 
@@ -89,4 +87,4 @@ def environment(device, precision):
             "Pillow": version("Pillow"), "scipy": version("scipy"), "tqdm": version("tqdm"),
             "cuda_runtime": torch.version.cuda, "device": str(device), "precision": precision,
             "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
-            "reproducibility_note": "Fixed data/seed/order; CUDA grid_sample backward may be nondeterministic."}
+            "reproducibility_note": "CUDA grid_sample backward may be nondeterministic."}

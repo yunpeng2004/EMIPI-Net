@@ -1,9 +1,4 @@
-"""Transparent arithmetic estimate plus measured uninstrumented latency.
-
-Conv/matmul: multiply-add=2 FLOPs. Nonlinear/reduction/interpolation costs are
-explicit approximations. Unknown operators are disclosed, never silently zeroed.
-This is not an exact hardware-instruction count or a cross-paper FLOPs guarantee.
-"""
+"""Estimate FLOPs and measure inference latency in a separate pass."""
 import math
 import time
 from collections import Counter
@@ -124,4 +119,4 @@ def profile_model(model, size, device, precision, warmup=3, repeats=10):
             "latency_ms_median": float(np.median(durations)), "latency_ms_p90": float(np.percentile(durations, 90)),
             "latency_repeats": repeats, "peak_inference_allocated_MiB": torch.cuda.max_memory_allocated(device)/2**20 if device.type == "cuda" else None,
             "scope": "Whole forward incl. kernel generation, sampling, interfaces and readout. Excludes input loading/CPU metrics.",
-            "warning": "Estimated FLOPs, not hardware instructions. Inspect unknown operators; use matched counting for papers."}
+            "warning": "FLOPs are estimates. See the operator coverage in this report."}

@@ -1,6 +1,6 @@
 {
   "seed": 42,
-  "data_root": "C:/Users/default.LAPTOP-H0OJGGUD/PycharmProjects/ASPnet/CVC-ClinicDB/CVC-ClinicDB",
+  "data_root": null,
   "image_size": 352,
   "data": {"val_fraction": 0.1, "test_fraction": 0.1},
   "model": {

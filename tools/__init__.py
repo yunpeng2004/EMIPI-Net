@@ -1,1 +1,1 @@
-"""Offline utilities; never fetch or modify user datasets."""
+"""Experiment and packaging utilities."""

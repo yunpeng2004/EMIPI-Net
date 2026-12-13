@@ -24,7 +24,6 @@ def make_loader(dataset, batch_size, workers, device, shuffle=False, seed=42):
 
 
 def save_prediction(prob, image_path, output, identifier, overlay=False):
-    # IDs come from validated image relative paths. Never overwrite source images.
     destination = Path(output)/"masks"/(identifier+".png")
     destination.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray((prob >= .5).astype(np.uint8)*255).save(destination)
@@ -106,9 +105,9 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
     if resume:
         checkpoint = load_checkpoint(resume)
         if checkpoint["data_fingerprint"] != audit["data_fingerprint"]:
-            raise ValueError("Data/split fingerprint changed; do not resume this run")
+            raise ValueError("Training data or split differs from the checkpoint")
         if checkpoint["source_sha256"] != code_hash:
-            raise ValueError("Model/training source changed. Start a new run instead of silently resuming.")
+            raise ValueError("Resume with the source version used to save this checkpoint")
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         scaler.load_state_dict(checkpoint["scaler"])
@@ -158,10 +157,10 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
         save_json(metrics, run_dir/"initial_validation.json")
         save_json(metrics, run_dir/"best_validation.json")
         save_checkpoint(state_for(-1, selected=True), run_dir/"best.pt")
-        print(f"Initial V2 validation Dice={best_dice:.5f}; initialization retained if fine-tuning degrades.")
+        print(f"Initial validation Dice: {best_dice:.5f}")
     epochs = options["epochs"]
     if start_epoch >= epochs:
-        print("Training already completed. Existing held-out results are preserved; no test re-evaluation.")
+        print("Training is already complete.")
         return False
     end_epoch = min(epochs, start_epoch+max_epochs_this_run) if max_epochs_this_run else epochs
     print(f"Training {len(train_set)} / validation {len(val_set)}; epochs {start_epoch+1}..{end_epoch}; {device} {precision}")
@@ -193,7 +192,7 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
                         loss = segmentation_loss(model(images), masks, options.get("boundary_weight", 0.),
                                                  options.get("boundary_kernel", 15))
                     if not torch.isfinite(loss):
-                        raise FloatingPointError(f"Non-finite loss at epoch {epoch+1}; inspect inputs/gradients")
+                        raise FloatingPointError(f"Non-finite loss at epoch {epoch+1}")
                     batch_size = len(images)
                     scaler.scale(loss * batch_size / total_samples).backward()
                     loss_sum += float(loss.detach()) * batch_size
@@ -202,7 +201,7 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
                 scaler.unscale_(optimizer)
                 grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), options["grad_clip"])
                 if not torch.isfinite(grad_norm) and precision != "fp16":
-                    raise FloatingPointError("Non-finite gradients; FP32/BF16 update aborted")
+                    raise FloatingPointError(f"Non-finite gradients at epoch {epoch+1}")
                 old_scale = scaler.get_scale()
                 scaler.step(optimizer)
                 scaler.update()
@@ -213,7 +212,7 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
                 bar.set_postfix(loss=f"{loss_sum/samples:.4f}", lr=f"{lr:.2g}")
             bar.close()
             if skipped > 5:
-                raise FloatingPointError(f"{skipped} FP16 overflow-skipped updates; use bf16/fp32 or lower LR")
+                raise FloatingPointError(f"FP16 overflow skipped {skipped} updates at epoch {epoch+1}")
             train_seconds = time.perf_counter()-start
             peak = torch.cuda.max_memory_allocated(device)/2**20 if device.type == "cuda" else None
             metrics = evaluate(ema.module if ema else model, val_loader, device, precision)
@@ -237,11 +236,11 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
             print(f"val Dice={score:.5f} IoU={metrics['overall']['iou']:.5f} HD95={metrics['overall']['hd95_px']:.3f}px; best epoch={best_epoch}")
     except KeyboardInterrupt:
         if (run_dir/"last.pt").exists():
-            print("Interrupted. Last COMPLETED epoch is preserved in last.pt; the current partial epoch is not saved.")
+            print("Training interrupted. Resume with last.pt.")
         else:
-            print("Interrupted before any complete epoch. No resumable checkpoint exists yet; start a new run.")
+            print("Training interrupted before the first checkpoint.")
         return False
     if end_epoch < epochs:
-        print("Requested bounded run completed. Resume last.pt to continue; held-out test has NOT been evaluated.")
+        print("Epoch limit reached. Resume with last.pt.")
         return False
     return True

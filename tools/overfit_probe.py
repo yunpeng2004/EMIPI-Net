@@ -1,4 +1,4 @@
-"""One-batch plumbing check; reports toy loss/Dice, never clinical performance."""
+"""Check optimization on a single synthetic batch."""
 import argparse
 import sys
 from pathlib import Path
@@ -41,7 +41,7 @@ def probe(device, steps=200, precision="auto"):
     dice = float((2*(pred*target).sum()+1)/(pred.sum()+target.sum()+1))
     result = {**environment(device, precision), "steps": steps, "initial_loss": history[0],
               "final_loss": history[-1], "toy_dice": dice, "passed": dice > .95 and history[-1] < .3*history[0],
-              "warning": "Synthetic one-batch optimization check ONLY; no evidence of real polyp accuracy."}
+              "warning": "Metrics are from one synthetic batch."}
     return result
 
 
@@ -56,4 +56,4 @@ if __name__ == "__main__":
     save_json(result, a.output)
     print(result)
     if not result["passed"]:
-        raise SystemExit("Toy overfit criterion not reached; inspect before training real data")
+        raise SystemExit("Synthetic batch did not reach the overfit criterion")

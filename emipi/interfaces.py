@@ -1,6 +1,5 @@
-"""Fine content remains resident; eight oriented interfaces communicate in a tree.
+"""Multiscale feature exchange through eight oriented interfaces.
 
-This is a learned finite-depth interface network, NOT an exact Schur/PDE solver.
 Slots: north-left/right, east-top/bottom, south-left/right, west-top/bottom.
 """
 import math
@@ -70,14 +69,11 @@ class InterfacePyramid(nn.Module):
 
     def coarsen(self, p):
         b, h, w, _, c = p.shape
-        # Zero-pad only missing children. Masked mean keeps padding out of summaries.
         padded = F.pad(p.permute(0, 3, 4, 1, 2), (0, w % 2, 0, h % 2))
         hp, wp = (h+1)//2, (w+1)//2
         child = padded.reshape(b, 8, c, hp, 2, wp, 2).permute(0, 3, 5, 4, 6, 1, 2)
         tl, tr, bl, br = child[:, :, :, 0, 0], child[:, :, :, 0, 1], child[:, :, :, 1, 0], child[:, :, :, 1, 1]
-        # Ragged edge: missing children do not create a fictitious exterior.
-        # Reuse the last valid half-edge slot, while the interior mean below still
-        # counts ONLY actual children. This is not a zero-padded physical domain.
+        # At odd edges, repeat the last valid child for the exterior slots.
         rows = torch.arange(hp, device=p.device)*2
         cols = torch.arange(wp, device=p.device)*2
         tl = p.index_select(1, rows).index_select(2, cols)
@@ -102,7 +98,6 @@ class InterfacePyramid(nn.Module):
         z = self.norm(p+self.position(xy)[None, :, :, None]+self.queries)
         z = z.reshape(b, h*w*8, c)
         q, k, v = self.qkv(z).reshape(b, -1, 3, 4, c//4).permute(2, 0, 3, 1, 4).unbind(0)
-        # Explicit matmul keeps accounting transparent; the coarsest graph is small.
         attn = ((q @ k.transpose(-2, -1))/math.sqrt(c//4)).float().softmax(-1).to(v.dtype)
         out = (attn @ v).transpose(1, 2).reshape(b, h*w*8, c)
         return p + 0.1*self.global_out(out).reshape_as(p)

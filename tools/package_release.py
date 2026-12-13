@@ -10,7 +10,7 @@ def package(output):
     root = Path(__file__).resolve().parents[1]
     output = Path(output).resolve()
     if output.exists():
-        raise ValueError("Refusing to overwrite an existing release ZIP")
+        raise ValueError(f"Release ZIP already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     excluded = {"runs", "__pycache__", ".pytest_cache", ".venv", "data", "dist", ".git"}
     allowed = {".py", ".json", ".md", ".txt", ".csv", ".bat", ".sh", ".xml"}
@@ -18,7 +18,7 @@ def package(output):
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
         if relative.as_posix().startswith("validation/profile_default/"):
-            continue  # incomplete early counter diagnostic, retained locally but not released
+            continue  # Local profiling output.
         if any(part in excluded for part in relative.parts) or not path.is_file():
             continue
         if relative.parts[0] in {"images", "masks"} and path.name != ".gitkeep":

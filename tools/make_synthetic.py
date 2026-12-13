@@ -1,4 +1,4 @@
-"""Procedural toy data for plumbing tests only. NOT polyp training data."""
+"""Generate synthetic image and mask pairs for smoke tests."""
 import argparse
 from pathlib import Path
 import numpy as np
@@ -8,7 +8,7 @@ from PIL import Image
 def make_synthetic(root, count=12, size=64, seed=123):
     root = Path(root)
     if root.exists() and any(root.iterdir()):
-        raise ValueError("Synthetic output must be empty/new; never overwrite a dataset")
+        raise ValueError("Synthetic data requires an empty output directory")
     (root/"images").mkdir(parents=True, exist_ok=True)
     (root/"masks").mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
