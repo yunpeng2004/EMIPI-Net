@@ -1,4 +1,3 @@
-"""Training-only exponential averaging; the exported model is unchanged."""
 from copy import deepcopy
 import torch
 
