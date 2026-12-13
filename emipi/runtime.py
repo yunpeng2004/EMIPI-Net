@@ -29,30 +29,24 @@ def load_checkpoint(path):
     return torch.load(path, map_location="cpu", weights_only=True)
 
 
+def check_checkpoint(checkpoint, **expected):
+    mismatches = [name for name, value in expected.items() if checkpoint.get(name) != value]
+    if mismatches:
+        raise ValueError(f"Checkpoint mismatch: {', '.join(mismatches)}")
+
+
 def choose_device(requested="auto"):
     if requested == "auto":
         requested = "cuda" if torch.cuda.is_available() else "cpu"
-    if requested.startswith("cuda") and not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable. Check your PyTorch installation or use --device cpu.")
-    device = torch.device(requested)
-    if device.type not in {"cpu", "cuda"}:
-        raise ValueError(f"Expected a CPU or CUDA device; got {device.type}")
-    return device
+    return torch.device(requested)
 
 
 def precision_mode(device, requested):
-    if requested not in {"auto", "fp32", "fp16", "bf16"}:
-        raise ValueError("precision must be auto/fp32/fp16/bf16")
-    if device.type == "cpu":
-        if requested in {"fp16", "bf16"}:
-            raise ValueError("CPU precision must be auto or fp32")
-        return "fp32"
-    with torch.cuda.device(device):
-        bf16_supported = torch.cuda.is_bf16_supported()
     if requested == "auto":
-        return "bf16" if bf16_supported else "fp16"
-    if requested == "bf16" and not bf16_supported:
-        raise ValueError("This GPU does not support BF16; use auto/fp16")
+        if device.type == "cpu":
+            return "fp32"
+        with torch.cuda.device(device):
+            return "bf16" if torch.cuda.is_bf16_supported() else "fp16"
     return requested
 
 

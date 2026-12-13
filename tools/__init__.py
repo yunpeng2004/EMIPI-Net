@@ -1,1 +1,1 @@
-"""Experiment and packaging utilities."""
+"""Synthetic data utilities."""

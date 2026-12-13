@@ -2,6 +2,7 @@ import csv
 import math
 import time
 from collections import defaultdict
+from datetime import datetime
 from itertools import islice
 from pathlib import Path
 import numpy as np
@@ -13,8 +14,8 @@ from tqdm import tqdm
 from .data import PolypDataset, collate, load_mask
 from .losses import segmentation_loss
 from .ema import ModelEMA
-from .metrics import binary_metrics, summarize
-from .runtime import autocast, save_json, save_checkpoint, load_checkpoint
+from .metrics import binary_metrics, require_finite, summarize
+from .runtime import autocast, check_checkpoint, environment, save_json, save_checkpoint, load_checkpoint
 
 
 def make_loader(dataset, batch_size, workers, device, shuffle=False, seed=42):
@@ -103,11 +104,9 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
     start_epoch, best_dice, best_epoch, history = 0, -1., -1, []
     checkpoint = None
     if resume:
-        checkpoint = load_checkpoint(resume)
-        if checkpoint["data_fingerprint"] != audit["data_fingerprint"]:
-            raise ValueError("Training data or split differs from the checkpoint")
-        if checkpoint["source_sha256"] != code_hash:
-            raise ValueError("Resume with the source version used to save this checkpoint")
+        checkpoint = resume if isinstance(resume, dict) else load_checkpoint(resume)
+        check_checkpoint(checkpoint, source_sha256=code_hash, data_fingerprint=audit["data_fingerprint"],
+                         precision=precision)
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         scaler.load_state_dict(checkpoint["scaler"])
@@ -119,10 +118,12 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
     ema = ModelEMA(model, options["ema_decay"]) if options.get("ema_decay", 0.) else None
     if checkpoint and ema:
-        if "ema" not in checkpoint:
-            raise ValueError("EMA state missing on resume")
         ema.load_state_dict(checkpoint["ema"])
     run_dir = Path(run_dir)
+    if checkpoint:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        save_json({**environment(device, precision), "source_sha256": code_hash},
+                  run_dir/f"resume_environment_{stamp}.json")
 
     def state_for(epoch, selected=False):
         state = {
@@ -150,7 +151,6 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
                 state["model"], state["model_weights"] = ema.module.state_dict(), "ema"
         return state
 
-    # Keep the warm-start weights if fine-tuning never improves validation Dice.
     if initialization and not resume:
         metrics = evaluate(ema.module if ema else model, val_loader, device, precision)
         best_dice, best_epoch = metrics["overall"]["dice"], 0
@@ -191,17 +191,15 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
                     with autocast(device, precision):
                         loss = segmentation_loss(model(images), masks, options.get("boundary_weight", 0.),
                                                  options.get("boundary_kernel", 15))
-                    if not torch.isfinite(loss):
-                        raise FloatingPointError(f"Non-finite loss at epoch {epoch+1}")
+                    require_finite(torch.isfinite(loss), f"loss at epoch {epoch+1}")
                     batch_size = len(images)
                     scaler.scale(loss * batch_size / total_samples).backward()
                     loss_sum += float(loss.detach()) * batch_size
                     samples += batch_size
                     bar.update(1)
                 scaler.unscale_(optimizer)
-                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), options["grad_clip"])
-                if not torch.isfinite(grad_norm) and precision != "fp16":
-                    raise FloatingPointError(f"Non-finite gradients at epoch {epoch+1}")
+                torch.nn.utils.clip_grad_norm_(model.parameters(), options["grad_clip"],
+                                               error_if_nonfinite=precision != "fp16")
                 old_scale = scaler.get_scale()
                 scaler.step(optimizer)
                 scaler.update()
@@ -211,8 +209,6 @@ def train(model, root, records, audit, config, run_dir, device, precision, code_
                     ema.update(model)
                 bar.set_postfix(loss=f"{loss_sum/samples:.4f}", lr=f"{lr:.2g}")
             bar.close()
-            if skipped > 5:
-                raise FloatingPointError(f"FP16 overflow skipped {skipped} updates at epoch {epoch+1}")
             train_seconds = time.perf_counter()-start
             peak = torch.cuda.max_memory_allocated(device)/2**20 if device.type == "cuda" else None
             metrics = evaluate(ema.module if ema else model, val_loader, device, precision)

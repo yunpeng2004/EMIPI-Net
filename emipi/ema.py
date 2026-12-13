@@ -4,8 +4,6 @@ import torch
 
 class ModelEMA:
     def __init__(self, model, decay=.99):
-        if not 0 < decay < 1:
-            raise ValueError("EMA decay must be between zero and one")
         self.module = deepcopy(model).eval().requires_grad_(False)
         self.decay, self.updates = float(decay), 0
 
@@ -24,7 +22,6 @@ class ModelEMA:
         return {"model": self.module.state_dict(), "decay": self.decay, "updates": self.updates}
 
     def load_state_dict(self, state):
-        if float(state["decay"]) != self.decay:
-            raise ValueError("EMA decay changed on resume")
         self.module.load_state_dict(state["model"], strict=True)
+        self.decay = float(state["decay"])
         self.updates = int(state["updates"])

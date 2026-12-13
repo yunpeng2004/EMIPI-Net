@@ -7,10 +7,9 @@ from PIL import Image
 
 def make_synthetic(root, count=12, size=64, seed=123):
     root = Path(root)
-    if root.exists() and any(root.iterdir()):
-        raise ValueError("Synthetic data requires an empty output directory")
-    (root/"images").mkdir(parents=True, exist_ok=True)
-    (root/"masks").mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True)
+    (root/"images").mkdir()
+    (root/"masks").mkdir()
     rng = np.random.default_rng(seed)
     yy, xx = np.mgrid[:size, :size]
     for i in range(count):
@@ -20,7 +19,6 @@ def make_synthetic(root, count=12, size=64, seed=123):
         rgb = rng.integers(15, 60, (size, size, 3), dtype=np.uint8)
         rgb[mask, 1] = rng.integers(170, 230)
         Image.fromarray(rgb).save(root/"images"/f"toy_{i:03}.png")
-        # Exercise both common mask encodings.
         Image.fromarray(mask.astype(np.uint8)*(1 if i % 2 else 255)).save(root/"masks"/f"toy_{i:03}.png")
 
 

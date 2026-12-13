@@ -8,7 +8,6 @@ from torch.nn import functional as F
 def lattice():
     y, x = torch.meshgrid(torch.arange(-1., 2.), torch.arange(-1., 2.), indexing="ij")
     points = torch.stack((x.flatten(), y.flatten()), -1)
-    # Horizontal and vertical edges, plus four diagonals through the center.
     edges = [(i, i + 1) for i in range(9) if i % 3 < 2]
     edges += [(i, i + 3) for i in range(6)]
     edges += [(0, 4), (2, 4), (4, 6), (4, 8)]
@@ -85,7 +84,6 @@ class ElasticGeometry(nn.Module):
         for _ in range(self.steps):
             candidate = coords + 0.2 * (drive - self.gradient(coords, stiffness))
             shift = self.max_offset * torch.tanh((candidate - self.reference) / self.max_offset)
-            # Limit the shift and keep the center point pinned.
             coords = self.reference + shift * self.movable
         return coords
 
@@ -94,10 +92,6 @@ class ManyBodyKernel(nn.Module):
     def __init__(self, channels, groups=4, rank=2, geometry="elastic", steps=2,
                  max_offset=0.75, area=True, many_body=True, shared_geometry=True):
         super().__init__()
-        if groups < 1 or channels % groups or geometry not in {"elastic", "fixed", "independent"}:
-            raise ValueError("Use a valid geometry mode and a group count that divides channels")
-        if rank < 1 or steps < 1 or max_offset <= 0:
-            raise ValueError("rank, steps and max_offset must be positive")
         self.groups, self.rank, self.geometry_mode = groups, rank, geometry
         self.many_body, self.shared_geometry = many_body, shared_geometry
         self.geom_size = 18 if geometry == "independent" else 7
@@ -136,7 +130,6 @@ class ManyBodyKernel(nn.Module):
         params = self.condition(x).reshape(batch, self.groups, self.fields, height, width)
         params = params.permute(0, 1, 3, 4, 2)
         values = self.value(x)
-        # The lattice update and interpolation use FP32 under mixed precision.
         with torch.autocast(device_type=x.device.type, enabled=False):
             params, values = params.float(), values.float()
             if self.geometry_mode == "elastic":

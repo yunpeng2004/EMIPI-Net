@@ -3,10 +3,14 @@ import numpy as np
 from scipy.ndimage import binary_erosion, distance_transform_edt, generate_binary_structure
 
 
+def require_finite(finite, label):
+    if not finite:
+        raise FloatingPointError(f"Non-finite {label}")
+
+
 def binary_metrics(probability, target, threshold=.5):
-    if probability.shape != target.shape or not np.isfinite(probability).all():
-        raise ValueError("Metric inputs must be finite and have matching native shapes")
-    target, pred = target.astype(bool), probability >= threshold
+    require_finite(np.isfinite(probability).all(), "prediction")
+    target, pred = np.stack((target.astype(bool), probability >= threshold))
     tp = int((pred & target).sum())
     fp = int((pred & ~target).sum())
     fn = int((~pred & target).sum())
@@ -35,8 +39,6 @@ def binary_metrics(probability, target, threshold=.5):
 
 
 def summarize(rows):
-    if not rows:
-        raise ValueError("Cannot average an empty evaluation set")
     keys = ["dice", "iou", "hd95_px", "precision", "recall", "specificity", "mae"]
     return {"count": len(rows), **{key: float(np.mean([r[key] for r in rows])) for key in keys},
             "empty_mismatch_count": sum(r["empty_mismatch"] for r in rows)}

@@ -43,8 +43,6 @@ class InterfaceExchange(nn.Module):
 class InterfacePyramid(nn.Module):
     def __init__(self, channels, port_channels=48, tile=4, levels=4):
         super().__init__()
-        if tile < 2 or levels < 1 or port_channels < 4 or port_channels % 4:
-            raise ValueError("tile>=2, levels>=1 and port_channels divisible by 4 required")
         self.tile, self.levels, self.dim = tile, levels, port_channels
         self.keys = nn.Linear(channels, port_channels)
         self.values = nn.Linear(channels, port_channels)

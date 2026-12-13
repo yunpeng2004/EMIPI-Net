@@ -63,8 +63,6 @@ def sample_grouped(values, q):
     """Sample projected channels at exactly the cached encoder coordinates."""
     batch, channels, height, width = values.shape
     groups = q.shape[1]
-    if q.shape != (batch, groups, height, width, 9, 2) or channels % groups:
-        raise ValueError("GCRA sampling shape/group mismatch")
     rows = torch.arange(height, device=values.device, dtype=torch.float32)
     cols = torch.arange(width, device=values.device, dtype=torch.float32)
     yy, xx = torch.meshgrid(rows, cols, indexing="ij")
@@ -82,8 +80,6 @@ def sample_grouped(values, q):
 class GCRA(nn.Module):
     def __init__(self, shallow_channels, deep_channels, groups=4, embedding=4):
         super().__init__()
-        if shallow_channels % groups or deep_channels % groups:
-            raise ValueError("GCRA channels must be divisible by groups")
         self.groups = groups
         channels = groups * embedding
         self.shallow = nn.Conv2d(shallow_channels, channels, 1, groups=groups, bias=False)
@@ -100,7 +96,6 @@ class GCRA(nn.Module):
         with torch.autocast(shallow.device.type, enabled=False):
             shallow_samples = sample_grouped(shallow_proj.float(), q)
             deep_samples = sample_grouped(deep_proj.float(), q)
-            # Compare each sampled point to the center, then drop the center itself.
             shallow_dist = (shallow_samples - shallow_samples[..., 4:5, :]).square().mean(-1)
             deep_dist = (deep_samples - deep_samples[..., 4:5, :]).square().mean(-1)
             shallow_dist = torch.cat((shallow_dist[..., :4], shallow_dist[..., 5:]), -1)
@@ -139,11 +134,7 @@ class EMIPIUNet(nn.Module):
                  max_offset=.75, area=True, many_body=True, shared_geometry=True,
                  gcra=True, dynamic=True, detach_skip_geometry=False):
         super().__init__()
-        if width < 16 or width % 16 or groups < 1:
-            raise ValueError("width must be a multiple of 16 >=16; groups must be positive")
         widths = [width//2, width, width*2, width*4, int(math.ceil(width*16/3/8))*8]
-        if any(c % groups for c in widths):
-            raise ValueError("Every stage width must be divisible by kernel groups")
         self.widths = tuple(widths)
         self.use_gcra = bool(gcra)
         self.detach_skip_geometry = bool(detach_skip_geometry)
@@ -167,10 +158,6 @@ class EMIPIUNet(nn.Module):
         self.head = nn.Sequential(StaticBlock(widths[0]), nn.Conv2d(widths[0], 1, 1))
 
     def forward(self, image):
-        if image.ndim != 4 or image.shape[1] != 3:
-            raise ValueError("Expected RGB input [B,3,H,W]")
-        if min(image.shape[-2:]) < 32:
-            raise ValueError("EMIPIUNet requires both spatial dimensions >=32")
         image_size = image.shape[-2:]
         x = self.first(self.stem(image))
         skips = [x]
@@ -178,7 +165,6 @@ class EMIPIUNet(nn.Module):
         for level, (down, stage) in enumerate(zip(self.down, self.encoder), start=1):
             x = down(x)
             for index, block in enumerate(stage):
-                # GCRA uses the final block's coordinates at levels 1 through 3.
                 save_coords = self.use_gcra and level < 4 and index == len(stage) - 1
                 if not save_coords:
                     x = block(x)

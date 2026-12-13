@@ -6,10 +6,6 @@ def segmentation_loss(logits, target, boundary_weight=0., boundary_kernel=15):
     """Compute binary cross-entropy and soft Dice loss in FP32."""
     with torch.autocast(device_type=logits.device.type, enabled=False):
         logits, target = logits.float(), target.float()
-        if boundary_weight < 0 or not float(boundary_weight) < float("inf"):
-            raise ValueError("boundary_weight must be finite and nonnegative")
-        if not isinstance(boundary_kernel, int) or boundary_kernel < 1 or boundary_kernel % 2 != 1:
-            raise ValueError("boundary_kernel must be a positive odd integer")
         pixel_bce = F.binary_cross_entropy_with_logits(logits, target, reduction="none")
         p = logits.sigmoid()
         if boundary_weight:

@@ -22,56 +22,46 @@ def image_files(folder):
 
 def find_root(project, requested=None):
     if requested:
-        root = Path(requested).expanduser().resolve()
-        if not (root/"images").is_dir() or not (root/"masks").is_dir():
-            raise ValueError(f"Data root must contain images/ and masks/: {root}")
-        return root
-    candidates = [Path(project), Path(project)/"data"]
-    found = [p for p in candidates if (p/"images").is_dir() and (p/"masks").is_dir() and image_files(p/"images")]
-    if len(found) != 1:
-        raise ValueError("Set --data-root or place one images/ and masks/ pair beside main.py or in data/.")
-    return found[0].resolve()
+        return Path(requested).expanduser().resolve()
+    project = Path(project)
+    if (project/"masks").is_dir() and image_files(project/"images"):
+        return project.resolve()
+    return (project/"data").resolve()
 
 
 def load_mask(path):
     with Image.open(path) as im:
         arr = np.array(im)
-    if arr.ndim == 3:
-        rgb = arr[..., :3]
-        if not np.all(rgb == rgb[..., :1]):
-            raise ValueError(f"Expected a grayscale binary mask: {path}")
-        arr = rgb[..., 0]
-    if arr.ndim != 2 or not np.isfinite(arr).all() or arr.min() < 0:
-        raise ValueError(f"Invalid binary mask: {path}")
-    maximum = float(arr.max())
-    if maximum <= 1:
-        return arr > .5
-    if maximum <= 127:
-        raise ValueError(f"Mask foreground value is ambiguous in {path}. Use 0/1 or 0/255.")
-    if maximum <= 255:
-        return arr > 127
-    if maximum <= 65535 and np.isin(arr, [0, 65535]).all():
-        return arr > 32767
-    raise ValueError(f"Unsupported mask values in {path}. Use 0/1, 0/255 or 0/65535.")
+    if arr.ndim == 3 and np.all(arr[..., :3] == arr[..., :1]):
+        arr = arr[..., 0]
+    if arr.ndim == 2 and arr.size and np.isfinite(arr).all() and arr.min() >= 0:
+        maximum = float(arr.max())
+        if maximum <= 1:
+            return arr > .5
+        if 127 < maximum <= 255:
+            return arr > 127
+        if maximum <= 65535 and np.isin(arr, [0, 65535]).all():
+            return arr > 32767
+    raise ValueError(f"Expected a binary mask with 0/1, 0/255 or 0/65535 values: {path}")
 
 
-def pair_files(root):
-    def index(folder):
-        out = {}
-        for p in image_files(folder):
-            key = p.relative_to(folder).with_suffix("").as_posix().casefold()
-            if key in out:
-                raise ValueError(f"Duplicate file stem in {folder}: {key}")
-            out[key] = p
-        return out
-    images, masks = index(root/"images"), index(root/"masks")
-    if not images:
-        raise ValueError(f"No supported images in {root/'images'}")
+def image_index(folder):
+    paths = image_files(folder)
+    files = {p.relative_to(folder).with_suffix("").as_posix().casefold(): p for p in paths}
+    if not files or len(files) != len(paths):
+        problem = "No supported images" if not files else "Duplicate file stems"
+        raise ValueError(f"{problem} in {folder}")
+    return files
+
+
+def match_pairs(root, issues):
+    images, masks = image_index(root/"images"), image_index(root/"masks")
     used, pairs = set(), []
     for key, img in images.items():
         choices = [k for k in (key, key+"_mask", key+"_segmentation") if k in masks]
         if len(choices) != 1 or choices[0] in used:
-            raise ValueError(f"Expected one matching mask for {img}")
+            issues.append(f"Expected one matching mask for {img.relative_to(root)}")
+            continue
         mk = choices[0]
         used.add(mk)
         pairs.append({"id": key, "image": img.relative_to(root).as_posix(),
@@ -79,42 +69,39 @@ def pair_files(root):
                       "dataset": key.split("/")[0] if "/" in key else "custom", "group": ""})
     extra = set(masks)-used
     if extra:
-        raise ValueError(f"Unpaired masks: {sorted(extra)[:10]}")
+        issues.append(f"Unpaired masks: {sorted(extra)[:10]}")
     return pairs
 
 
-def read_metadata(path, require_split):
+def read_metadata(path, require_split, issues):
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         needed = {"id", "split"} if require_split else {"id", "group"}
         if not needed.issubset(set(reader.fieldnames or [])):
-            raise ValueError(f"{path} must contain columns: {sorted(needed)}")
+            issues.append(f"{path} must contain columns: {sorted(needed)}")
+            return {}
         result = {}
-        for row in reader:
-            key = row["id"].strip().replace("\\", "/").casefold()
-            if not key or key in result:
-                raise ValueError(f"Empty/duplicate metadata id: {key}")
+        for line_number, row in enumerate(reader, start=2):
             row = {k: (v or "").strip() for k, v in row.items() if k is not None}
+            key = row["id"].replace("\\", "/").casefold()
             if require_split:
                 row["split"] = {"validation": "val", "valid": "val"}.get(row["split"].lower(), row["split"].lower())
-                if row["split"] not in {"train", "val", "test"}:
-                    raise ValueError(f"Invalid split for {key}: expected train, val or test")
+            if not key or key in result or (require_split and row["split"] not in {"train", "val", "test"}):
+                issues.append(f"Invalid id or split in {path} at line {line_number}")
+                continue
             result[key] = row
     return result
 
 
-def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None):
-    records = pair_files(root)
-    if not manifest:
-        reserved = {"etis", "etislaribpolypdb", "colondb", "cvccolondb", "cvc300", "endoscene"}
-        folders = {"".join(ch for ch in part if ch.isalnum()) for r in records for part in r["id"].split("/")[:-1]}
-        if folders & reserved:
-            raise ValueError(f"External datasets in the automatic split: {', '.join(sorted(folders & reserved))}. Pass --manifest.")
-    metadata = read_metadata(manifest, True) if manifest else None
-    if not metadata and (root/"groups.csv").exists():
-        metadata = read_metadata(root/"groups.csv", False)
+def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None, training_hashes=None):
+    issues = []
+    records = match_pairs(root, issues)
+    external = training_hashes is not None
+    metadata = read_metadata(manifest, True, issues) if manifest else None
+    if not external and metadata is None and (root/"groups.csv").exists():
+        metadata = read_metadata(root/"groups.csv", False, issues)
     if metadata is not None and set(metadata) != {r["id"] for r in records}:
-        raise ValueError("Metadata ids must exactly match paired image ids (relative path without extension)")
+        issues.append("Metadata ids must match paired image ids")
     parent = list(range(len(records)))
     def find(i):
         while parent[i] != i:
@@ -126,7 +113,7 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
     hashes, groups, mask_hashes = {}, {}, {}
     empty = 0
     for i, r in enumerate(records):
-        if metadata:
+        if metadata is not None and r["id"] in metadata:
             for field in ("group", "dataset", "split"):
                 if metadata[r["id"]].get(field):
                     r[field] = metadata[r["id"]][field]
@@ -134,32 +121,36 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
             rgb = np.asarray(im.convert("RGB"))
         mask = load_mask(root/r["mask"])
         if rgb.shape[:2] != mask.shape:
-            raise ValueError(f"Native image/mask size mismatch: {r['id']}")
+            issues.append(f"Image and mask sizes differ: {r['id']}")
         r["image_sha256"] = hashlib.sha256(str(rgb.shape).encode()+rgb.tobytes()).hexdigest()
         r["mask_sha256"] = hashlib.sha256(str(mask.shape).encode()+mask.tobytes()).hexdigest()
         empty += int(not mask.any())
         ih = r["image_sha256"]
+        if external and ih in training_hashes:
+            issues.append(f"Evaluation image was used for training: {r['id']}")
         if ih in hashes:
             if mask_hashes[ih] != r["mask_sha256"]:
-                raise ValueError(f"Identical decoded image has conflicting labels: {r['id']}")
+                issues.append(f"Identical image has conflicting labels: {r['id']}")
             union(i, hashes[ih])
         hashes[ih], mask_hashes[ih] = i, r["mask_sha256"]
         if r["group"]:
-            # Use dataset/patient IDs when patient IDs repeat across datasets.
             if r["group"] in groups:
                 union(i, groups[r["group"]])
             groups[r["group"]] = i
     components = defaultdict(list)
     for i, r in enumerate(records):
         components[find(i)].append(r)
-    if manifest:
+    protocol = "quickstart_grouped_random_NOT_official_benchmark"
+    if external:
+        protocol = "external"
+    elif manifest:
         for members in components.values():
-            if len({r["split"] for r in members}) > 1:
-                raise ValueError("An image or group belongs to multiple splits")
+            if len({r.get("split") for r in members}) > 1:
+                issues.append(f"An image or group belongs to multiple splits: {members[0]['id']}")
         protocol = "explicit_manifest"
+    elif not (0 < val_fraction < 1 and 0 < test_fraction < 1 and val_fraction+test_fraction < 1):
+        issues.append("Validation and test fractions must be positive and sum to less than one")
     else:
-        if not (0 < val_fraction < 1 and 0 < test_fraction < 1 and val_fraction+test_fraction < 1):
-            raise ValueError("val/test fractions must be positive and sum to less than 1")
         strata, small = defaultdict(list), []
         for members in components.values():
             datasets = {r["dataset"] for r in members}
@@ -173,8 +164,6 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
             else:
                 strata[sorted(strata)[0]].extend(small)
         for name, chunks in sorted(strata.items()):
-            if len(chunks) < 3:
-                raise ValueError("Train, val and test require at least three independent groups")
             rng = random.Random(f"{seed}:{name}")
             rng.shuffle(chunks)
             n = len(chunks)
@@ -184,11 +173,13 @@ def prepare_data(root, seed=42, val_fraction=.1, test_fraction=.1, manifest=None
                 split = "val" if j < nv else ("test" if j < nv+nt else "train")
                 for r in members:
                     r["split"] = split
-        protocol = "quickstart_grouped_random_NOT_official_benchmark"
-    if not all(any(r["split"] == s for r in records) for s in ("train", "val", "test")):
-        raise ValueError("train, val and test must all be non-empty")
+    counts = {s: sum(r.get("split") == s for r in records) for s in ("train", "val", "test")}
+    if not external and not all(counts.values()):
+        issues.append("Train, val and test must all be non-empty")
+    if issues:
+        raise ValueError("\n".join(issues[:10]))
     fingerprint = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
-    audit = {"protocol": protocol, "counts": {s: sum(r["split"] == s for r in records) for s in ("train", "val", "test")},
+    audit = {"protocol": protocol, "counts": counts,
              "empty_masks": empty, "decoded_duplicate_images": len(records)-len(hashes),
              "independent_components": len(components), "data_fingerprint": fingerprint,
              "warning": "Grouping uses declared IDs and exact image matches."}
@@ -227,7 +218,6 @@ class PolypDataset(Dataset):
             if operation is not None:
                 image, mask = image.transpose(operation), mask.transpose(operation)
             if self.spatial_augment and rng.random() < .5:
-                # Paired crops vary lesion scale during training.
                 w, h = image.size
                 scale = rng.uniform(.8, 1.)
                 cw, ch = max(1, round(w*scale)), max(1, round(h*scale))

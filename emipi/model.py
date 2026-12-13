@@ -34,8 +34,6 @@ class EMIPINet(nn.Module):
                  geometry="elastic", steps=2, max_offset=0.75, area=True,
                  many_body=True, shared_geometry=True, interfaces=True, tile=4, levels=4):
         super().__init__()
-        if width < 16 or width % 16 or blocks < 2 or rank < 1 or steps < 1:
-            raise ValueError("width must be a multiple of 16 >=16; blocks>=2; rank,steps>=1")
         half = width//2
         self.stem = conv_block(3, half, 2)
         self.to_fine = conv_block(half, width, 2)
@@ -48,8 +46,6 @@ class EMIPINet(nn.Module):
         self.readout = nn.Sequential(conv_block(half, half), nn.Conv2d(half, 1, 1))
 
     def forward(self, image):
-        if image.ndim != 4 or image.shape[1] != 3:
-            raise ValueError("Expected RGB input [B,3,H,W]")
         size = image.shape[-2:]
         half = self.stem(image)
         fine = self.after(self.communication(self.before(self.to_fine(half))))
@@ -63,14 +59,9 @@ def build_model(options):
     options = dict(options)
     architecture = options.pop("architecture", "legacy")
     new_keys = ("gcra", "dynamic", "detach_skip_geometry")
-    if architecture == "legacy":
-        for key in new_keys:
-            options.pop(key, None)
-        return EMIPINet(**options)
-    if architecture != "unet":
-        raise ValueError("model.architecture must be legacy or unet")
     from .unet import EMIPIUNet
-    # v1-only configuration fields are retained for explicit legacy controls.
-    for key in ("port_channels", "blocks", "interfaces", "tile", "levels"):
+    builders = {"legacy": EMIPINet, "unet": EMIPIUNet}
+    unused = new_keys if architecture == "legacy" else ("port_channels", "blocks", "interfaces", "tile", "levels")
+    for key in unused:
         options.pop(key, None)
-    return EMIPIUNet(**options)
+    return builders[architecture](**options)
