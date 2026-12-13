@@ -1,4 +1,3 @@
-"""Explicit one-time installer. Installs into the Python environment running this file."""
 import argparse
 import shutil
 import subprocess
