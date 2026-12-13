@@ -1,4 +1,3 @@
-"""Train EMIPI-Net V2 or use a saved model for prediction and evaluation."""
 import argparse
 import copy
 import hashlib
