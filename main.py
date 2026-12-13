@@ -318,7 +318,7 @@ if __name__ == "__main__":
     try:
         run(parser().parse_args())
     except Exception as exc:
-        # Preserve full traceback in console: do not silently skip bad data/failed training.
+        # Preserve full traceback in console.
         import traceback
         traceback.print_exc()
         print(f"\nERROR: {exc}\nSee README_中文.md for setup, folder layout and resume commands.", file=sys.stderr)
