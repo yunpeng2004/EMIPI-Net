@@ -1,8 +1,8 @@
-"""Coupled sampling geometry and geometry-conditioned off-diagonal interactions.
+"""
+Coupled sampling geometry and geometry-conditioned off-diagonal interactions.
 
-Geometry is an artificial computational lattice, not inferred tissue mechanics.
-The two explicit updates are bounded, but do not guarantee an energy minimum or
-an orientation-preserving map. No linear solver or autograd.grad runs in forward.
+Note: Geometry is an artificial computational lattice, not inferred tissue mechanics.
+
 """
 import math
 import torch
