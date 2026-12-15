@@ -1,7 +1,5 @@
 # EMIPI-Net Demo
 
-EMIPI-Net is a five-level U-Net for colorectal polyp segmentation. Its dynamic kernel deforms a nine-point sampling lattice and uses the resulting coordinates to weight individual samples and interactions between distinct neighbors.
-
 ## Installation
 
 Use Python 3.10–3.13. For GPU training, install a CUDA-enabled PyTorch build for your system.
