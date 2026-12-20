@@ -47,6 +47,8 @@ def parser():
     checkpoints.add_argument("--init-checkpoint", help="Start a run with V2 weights and their saved data split")
     checkpoints.add_argument("--checkpoint", help="Checkpoint for evaluation, prediction or profiling")
     p.add_argument("--input", help="Image directory for prediction")
+    p.add_argument("--hrc", action="store_true",
+                   help="Enable experimental fixed-coordinate HRC with soft connectivity protection")
     p.add_argument("--max-epochs-this-run", type=int, help="Limit this run to N epochs of the saved schedule")
     return p
 
@@ -60,6 +62,8 @@ def parse_args(command):
         errors.append("--init-checkpoint is for training")
     if args.checkpoint and args.mode not in {"evaluate", "predict", "profile"}:
         errors.append("--checkpoint is for evaluate, predict and profile modes")
+    if args.hrc and args.mode not in {"evaluate", "predict"}:
+        errors.append("--hrc is available in evaluate and predict modes")
     if args.mode == "predict" and (not args.checkpoint or not args.input):
         errors.append("predict requires --checkpoint and --input")
     if args.mode == "evaluate" and (not args.checkpoint or not args.data_root or args.manifest):
@@ -202,7 +206,9 @@ def run(args, command):
     print("Outputs:", run_dir)
     if not args.resume:
         save_json(config, run_dir/"config_resolved.json")
-        save_json({**environment(device, precision), "source_sha256": code_hash}, run_dir/"environment.json")
+        save_json({**environment(device, precision), "source_sha256": code_hash,
+                   "inference_hrc": "fixed_soft_protection" if args.hrc else "off"},
+                  run_dir/"environment.json")
     if args.mode in {"train", "check", "smoke"}:
         if args.mode == "smoke":
             from tools.make_synthetic import make_synthetic
@@ -240,6 +246,11 @@ def run(args, command):
         print("Initialized compatible V2 weights; optimizer/schedule start fresh.")
     if checkpoint and not args.resume:
         model.load_state_dict(checkpoint["model"])
+    if args.hrc:
+        from emipi.hrc import SoftProtectedHRC
+        hrc = SoftProtectedHRC()
+        model.register_forward_hook(lambda _module, _inputs, logits: hrc(logits))
+        print("HRC enabled | fixed coordinates | soft connectivity protection")
     print(f"Parameters: {sum(p.numel() for p in model.parameters()):,}")
     if args.mode == "profile":
         result = profile_model(model, config["image_size"], device, precision,
