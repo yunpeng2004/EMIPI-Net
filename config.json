@@ -16,7 +16,7 @@
     "geometry": "elastic",
     "steps": 2,
     "max_offset": 0.75,
-    "diffusion_weight": 0.15,
+    "diffusion_weight": 0,
     "diffusion_beta": 2.0,
     "area": true,
     "many_body": true,
