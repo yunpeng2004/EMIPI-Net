@@ -99,6 +99,12 @@ def validate(config, command):
         (model.get("geometry", "elastic") in {"elastic", "fixed", "independent"}
          and all(model.get(k, default) > 0 for k, default in (("rank", 2), ("steps", 2), ("max_offset", .75))),
          "Invalid sampling geometry"),
+        (0 <= model.get("diffusion_weight", 0.) <= 1.25
+         and 0 <= model.get("diffusion_beta", 2.) < float("inf"),
+         "Use diffusion_weight in [0, 1.25] and finite nonnegative diffusion_beta"),
+        (model.get("diffusion_weight", 0.) == 0 or
+         (model.get("geometry", "elastic") == "elastic" and model.get("dynamic", True)),
+         "Positive diffusion_weight requires elastic dynamic sampling"),
         (profiling["repeats"] > 0 and profiling["warmup"] >= 0, "Invalid profiling repeats/warmup"),
     )
     errors = [message for valid, message in checks if not valid]

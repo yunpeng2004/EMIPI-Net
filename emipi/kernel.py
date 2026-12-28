@@ -38,8 +38,26 @@ def off_diagonal_interaction(z, u, v):
     return left * right - self_term
 
 
+def edge_conductance(features, groups, beta):
+    b, c, h, w = features.shape
+    z = features.reshape(b, groups, c // groups, h, w).permute(0, 1, 3, 4, 2)
+    z = F.normalize(z, dim=-1, eps=1e-6)
+    wx = torch.exp(-beta * (z[:, :, :, 1:] - z[:, :, :, :-1]).square().sum(-1))
+    wy = torch.exp(-beta * (z[:, :, 1:] - z[:, :, :-1]).square().sum(-1))
+    return wx, wy
+
+
+def weighted_diffusion(q, wx, wy):
+    fx = wx[..., None, None] * (q[:, :, :, 1:] - q[:, :, :, :-1])
+    fy = wy[..., None, None] * (q[:, :, 1:] - q[:, :, :-1])
+    zx = torch.zeros_like(q[:, :, :, :1])
+    zy = torch.zeros_like(q[:, :, :1])
+    return (torch.cat((fx, zx), dim=3) - torch.cat((zx, fx), dim=3)
+            + torch.cat((fy, zy), dim=2) - torch.cat((zy, fy), dim=2))
+
+
 class ElasticGeometry(nn.Module):
-    def __init__(self, steps=2, max_offset=0.75, area=True):
+    def __init__(self, steps=2, max_offset=0.75, area=True, diffusion_weight=0.):
         super().__init__()
         points, incidence, triangles, modes = lattice()
         self.register_buffer("reference", points)
@@ -55,6 +73,9 @@ class ElasticGeometry(nn.Module):
         mask[4] = 0
         self.register_buffer("movable", mask)
         self.steps, self.max_offset, self.area = steps, max_offset, area
+        if not math.isfinite(diffusion_weight) or not 0 <= diffusion_weight <= 1.25:
+            raise ValueError("diffusion_weight must be in [0, 1.25] for the explicit diffusion step")
+        self.diffusion_weight = diffusion_weight
 
     def gradient(self, q, stiffness):
         """Gradient of 1/2 spring + 1/2 area + 0.05 anchor energies."""
@@ -77,12 +98,17 @@ class ElasticGeometry(nn.Module):
             grad = grad + torch.einsum("tjk,...tjd->...kd", self.tri_maps, area_force)
         return grad + 0.1 * (q - self.reference)
 
-    def forward(self, controls):
+    def forward(self, controls, conductance=None):
+        if self.diffusion_weight and conductance is None:
+            raise ValueError("Positive diffusion_weight requires feature conductance")
         drive = torch.einsum("...m,mkd->...kd", 0.8 * controls[..., :4].tanh(), self.modes)
         stiffness = 0.1 + 0.9 * controls[..., 4:7].sigmoid()
         coords = self.reference.expand(*controls.shape[:-1], 9, 2)
         for _ in range(self.steps):
-            candidate = coords + 0.2 * (drive - self.gradient(coords, stiffness))
+            velocity = drive - self.gradient(coords, stiffness)
+            if self.diffusion_weight:
+                velocity = velocity + self.diffusion_weight * weighted_diffusion(coords, *conductance)
+            candidate = coords + 0.2 * velocity
             shift = self.max_offset * torch.tanh((candidate - self.reference) / self.max_offset)
             coords = self.reference + shift * self.movable
         return coords
@@ -90,7 +116,8 @@ class ElasticGeometry(nn.Module):
 
 class ManyBodyKernel(nn.Module):
     def __init__(self, channels, groups=4, rank=2, geometry="elastic", steps=2,
-                 max_offset=0.75, area=True, many_body=True, shared_geometry=True):
+                 max_offset=0.75, area=True, many_body=True, shared_geometry=True,
+                 diffusion_weight=0., diffusion_beta=2.):
         super().__init__()
         self.groups, self.rank, self.geometry_mode = groups, rank, geometry
         self.many_body, self.shared_geometry = many_body, shared_geometry
@@ -103,7 +130,10 @@ class ManyBodyKernel(nn.Module):
         nn.init.normal_(self.condition[-1].weight, std=0.01)
         nn.init.zeros_(self.condition[-1].bias)
         self.value = nn.Sequential(nn.Conv2d(channels, channels, 1), nn.GroupNorm(groups, channels))
-        self.geometry = ElasticGeometry(steps, max_offset, area)
+        if not math.isfinite(diffusion_beta) or diffusion_beta < 0:
+            raise ValueError("diffusion_beta must be finite and nonnegative")
+        self.diffusion_beta = diffusion_beta
+        self.geometry = ElasticGeometry(steps, max_offset, area, diffusion_weight)
         self.geo_weights = nn.Parameter(torch.randn(groups, 5, 1+2*rank)*0.15)
         self.node_weights = nn.Parameter(torch.randn(groups, 9, 2*rank)*0.1)
         self.out = nn.Conv2d(channels, channels, 1)
@@ -133,7 +163,10 @@ class ManyBodyKernel(nn.Module):
         with torch.autocast(device_type=x.device.type, enabled=False):
             params, values = params.float(), values.float()
             if self.geometry_mode == "elastic":
-                coords = self.geometry(params[..., :7])
+                conductance = None
+                if self.geometry.diffusion_weight:
+                    conductance = edge_conductance(x.float(), self.groups, self.diffusion_beta)
+                coords = self.geometry(params[..., :7], conductance)
             elif self.geometry_mode == "independent":
                 shift = params[..., :18].reshape(batch, self.groups, height, width, 9, 2).tanh()
                 coords = self.geometry.reference + self.geometry.max_offset * shift * self.geometry.movable

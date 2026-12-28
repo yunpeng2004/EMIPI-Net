@@ -132,7 +132,8 @@ class Decode(nn.Module):
 class EMIPIUNet(nn.Module):
     def __init__(self, width=48, groups=4, rank=2, geometry="elastic", steps=2,
                  max_offset=.75, area=True, many_body=True, shared_geometry=True,
-                 gcra=True, dynamic=True, detach_skip_geometry=False):
+                 gcra=True, dynamic=True, detach_skip_geometry=False,
+                 diffusion_weight=0., diffusion_beta=2.):
         super().__init__()
         widths = [width//2, width, width*2, width*4, int(math.ceil(width*16/3/8))*8]
         self.widths = tuple(widths)
@@ -140,7 +141,8 @@ class EMIPIUNet(nn.Module):
         self.detach_skip_geometry = bool(detach_skip_geometry)
         options = dict(groups=groups, rank=rank, geometry=geometry, steps=steps,
                        max_offset=max_offset, area=area, many_body=many_body,
-                       shared_geometry=shared_geometry)
+                       shared_geometry=shared_geometry,
+                       diffusion_weight=diffusion_weight, diffusion_beta=diffusion_beta)
         self.stem = conv(3, widths[0], 2)
         self.first = nn.Sequential(StaticBlock(widths[0]), StaticBlock(widths[0]))
         self.down = nn.ModuleList(conv(a, b, 2) for a, b in zip(widths, widths[1:]))

@@ -32,13 +32,15 @@ class LocalBlock(nn.Module):
 class EMIPINet(nn.Module):
     def __init__(self, width=48, port_channels=48, groups=4, rank=2, blocks=3,
                  geometry="elastic", steps=2, max_offset=0.75, area=True,
-                 many_body=True, shared_geometry=True, interfaces=True, tile=4, levels=4):
+                 many_body=True, shared_geometry=True, interfaces=True, tile=4, levels=4,
+                 diffusion_weight=0., diffusion_beta=2.):
         super().__init__()
         half = width//2
         self.stem = conv_block(3, half, 2)
         self.to_fine = conv_block(half, width, 2)
         opts = dict(groups=groups, rank=rank, geometry=geometry, steps=steps, max_offset=max_offset,
-                    area=area, many_body=many_body, shared_geometry=shared_geometry)
+                    area=area, many_body=many_body, shared_geometry=shared_geometry,
+                    diffusion_weight=diffusion_weight, diffusion_beta=diffusion_beta)
         self.before = nn.Sequential(*(LocalBlock(width, opts) for _ in range(blocks-1)))
         self.communication = InterfacePyramid(width, port_channels, tile, levels) if interfaces else nn.Identity()
         self.after = LocalBlock(width, opts)
